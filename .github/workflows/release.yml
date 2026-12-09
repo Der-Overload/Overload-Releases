@@ -4,6 +4,8 @@ on:
   schedule:
     # Avoid minute zero, when GitHub scheduled jobs are busiest.
     - cron: "8,38 * * * *"
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       channel:
@@ -16,6 +18,10 @@ on:
           - stable
       version:
         description: "Stable version override (for example 1.2.3). Defaults to the version the latest nightly previewed."
+        required: false
+        type: string
+      release_notes:
+        description: "Reviewed release notes"
         required: false
         type: string
 
@@ -34,7 +40,7 @@ permissions:
 jobs:
   resolve_commit:
     name: Resolve release commit
-    if: github.repository == 'Der-Overload/Overload-Releases' && github.ref_name == github.event.repository.default_branch && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
+    if: github.event_name != 'release' && github.repository == 'Der-Overload/Overload-Releases' && github.ref_name == github.event.repository.default_branch && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -64,6 +70,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
+          DISPATCH_VERSION: ${{ inputs.version }}
           SOURCE_TOKEN: ${{ steps.source_token.outputs.token }}
         with:
           retries: 3
@@ -101,11 +108,15 @@ jobs:
               core.setOutput('has_changes', await shouldReleaseNightly({ github: releaseGithub, context: sourceContext, core }));
               core.setOutput('ref', sourceContext.sha);
             } else if (dispatchChannel === 'stable') {
-              const { tag, sha, version } = await resolveLatestNightlyCommit({ github: releaseGithub, context: sourceContext, core });
-              await assertCommitOnDefaultBranch({ github: releaseGithub, context: sourceContext, sha });
-              core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
-              core.setOutput('ref', sha);
-              core.setOutput('nightly_version', version);
+              if (process.env.DISPATCH_VERSION) {
+                core.setOutput('ref', sourceContext.sha);
+              } else {
+                const { tag, sha, version } = await resolveLatestNightlyCommit({ github: releaseGithub, context: sourceContext, core });
+                await assertCommitOnDefaultBranch({ github: releaseGithub, context: sourceContext, sha });
+                core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
+                core.setOutput('ref', sha);
+                core.setOutput('nightly_version', version);
+              }
             } else {
               core.setOutput('ref', sourceContext.sha);
             }
@@ -188,12 +199,11 @@ jobs:
           DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
           DISPATCH_VERSION: ${{ github.event.inputs.version }}
           NIGHTLY_VERSION: ${{ needs.resolve_commit.outputs.nightly_version }}
-          NIGHTLY_DATE: ${{ github.run_started_at }}
           NIGHTLY_SHA: ${{ needs.resolve_commit.outputs.ref }}
           NIGHTLY_RUN_NUMBER: ${{ github.run_number }}
         run: |
           if [[ "${GITHUB_EVENT_NAME}" == "schedule" || "${DISPATCH_CHANNEL:-nightly}" == "nightly" ]]; then
-            nightly_date="$(date -u -d "$NIGHTLY_DATE" +%Y%m%d)"
+            nightly_date="$(date -u +%Y%m%d)"
 
             node scripts/resolve-nightly-release.ts \
               --date "$nightly_date" \
@@ -862,13 +872,14 @@ jobs:
           permission-contents: write
 
       - name: Write release notes
-        if: needs.preflight.outputs.previous_tag != ''
+        if: needs.preflight.outputs.previous_tag != '' && inputs.release_notes == ''
         continue-on-error: true
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ steps.source_notes_token.outputs.token }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
+          if [[ -z "$OPENAI_API_KEY" ]]; then exit 0; fi
           node scripts/generate-release-notes.ts \
             --repository Der-Overload/Overload-ADE \
             --tag "${{ needs.preflight.outputs.tag }}" \
@@ -876,27 +887,17 @@ jobs:
             --previous-tag "${{ needs.preflight.outputs.previous_tag }}" \
             --version "${{ needs.preflight.outputs.version }}" \
             --output release-notes.md
-          if [[ -f release-notes.md ]]; then
-            cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
-          fi
 
-      - name: Write source changelog
-        if: needs.preflight.outputs.previous_tag != '' && hashFiles('release-notes.md') == ''
-        continue-on-error: true
-        timeout-minutes: 5
+      - name: Prepare release notes for review
         env:
-          GH_TOKEN: ${{ steps.source_notes_token.outputs.token }}
-          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-          RELEASE_REF: ${{ needs.preflight.outputs.ref }}
-          PREVIOUS_TAG: ${{ needs.preflight.outputs.previous_tag }}
+          REVIEWED_NOTES: ${{ inputs.release_notes }}
         run: |
-          set -euo pipefail
-          gh api repos/Der-Overload/Overload-ADE/releases/generate-notes \
-            -f tag_name="$RELEASE_TAG" \
-            -f target_commitish="$RELEASE_REF" \
-            -f previous_tag_name="$PREVIOUS_TAG" \
-            --jq .body > release-notes.md.tmp
-          mv release-notes.md.tmp release-notes.md
+          node -e '
+            const fs = require("node:fs");
+            const input = process.env.REVIEWED_NOTES?.trim();
+            const generated = fs.existsSync("release-notes.md") ? fs.readFileSync("release-notes.md", "utf8").split(/<details>/i)[0].trim() : "";
+            fs.writeFileSync("release-notes.md", (input || generated || "Release notes pending review.") + "\n");
+          '
 
       - name: Publish release
         if: needs.preflight.outputs.previous_tag != ''
@@ -905,12 +906,12 @@ jobs:
           tag_name: ${{ needs.preflight.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: ${{ needs.preflight.outputs.release_name }}
-          generate_release_notes: ${{ hashFiles('release-notes.md') == '' }}
-          body_path: ${{ hashFiles('release-notes.md') != '' && 'release-notes.md' || '' }}
+          generate_release_notes: false
+          body_path: release-notes.md
           previous_tag: ${{ needs.preflight.outputs.previous_tag }}
           prerelease: ${{ needs.preflight.outputs.is_prerelease }}
-          draft: ${{ needs.preflight.outputs.is_prerelease }}
-          make_latest: ${{ needs.preflight.outputs.make_latest }}
+          draft: true
+          make_latest: false
           files: ${{ steps.release_files.outputs.files }}
           fail_on_unmatched_files: true
           token: ${{ github.token }}
@@ -922,10 +923,11 @@ jobs:
           tag_name: ${{ needs.preflight.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: ${{ needs.preflight.outputs.release_name }}
-          generate_release_notes: true
+          generate_release_notes: false
+          body_path: release-notes.md
           prerelease: ${{ needs.preflight.outputs.is_prerelease }}
-          draft: ${{ needs.preflight.outputs.is_prerelease }}
-          make_latest: ${{ needs.preflight.outputs.make_latest }}
+          draft: true
+          make_latest: false
           files: ${{ steps.release_files.outputs.files }}
           fail_on_unmatched_files: true
           token: ${{ github.token }}
@@ -944,17 +946,6 @@ jobs:
             echo "::error::Tag $RELEASE_TAG already points to $existing in Der-Overload/Overload-ADE, expected $RELEASE_SHA." >&2
             exit 1
           fi
-
-      # The action keeps a stable release a draft until its assets finish uploading, but publishes a
-      # prerelease first. Desktop clients update connected servers from the CLI archives as soon as
-      # they see the release, so a prerelease also goes public only once every asset is attached.
-      - name: Publish prerelease
-        if: needs.preflight.outputs.is_prerelease == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-        run: gh release edit "$RELEASE_TAG" --draft=false
 
   # A nightly install finds updates in releases.atom, which holds the 10 newest git tags of any
   # kind, so a burst of other tags hides every nightly. The `update-feed` release is the fixed URL
@@ -1039,8 +1030,7 @@ jobs:
 
   finalize:
     name: Finalize release
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.release.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
-    needs: [preflight, release]
+    if: ${{ github.event_name == 'release' && !github.event.release.prerelease && github.repository == 'Der-Overload/Overload-Releases' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1081,13 +1071,13 @@ jobs:
       # the lockfile records no workspace package version.
       - name: Update version strings
         env:
-          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
-        run: node .github/scripts/set-release-version.cjs "$RELEASE_VERSION"
+          RELEASE_VERSION: ${{ github.event.release.tag_name }}
+        run: node .github/scripts/set-release-version.cjs "${RELEASE_VERSION#v}"
 
       - name: Commit and push version bump
         shell: bash
         env:
-          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           if git diff --quiet -- apps/server/package.json apps/desktop/package.json apps/web/package.json packages/contracts/package.json; then
             echo "No version changes to commit."
