@@ -24,6 +24,11 @@ on:
         description: "Reviewed release notes"
         required: false
         type: string
+      skip_checks:
+        description: "Skip general quality and test suites (build and verify installers only)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: release-${{ (github.event_name == 'schedule' || inputs.channel == 'nightly') && 'nightly' || 'stable' }}
@@ -259,7 +264,7 @@ jobs:
   quality:
     name: Release quality checks
     needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && inputs.skip_checks != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -304,7 +309,7 @@ jobs:
   test:
     name: Release tests
     needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && inputs.skip_checks != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -353,7 +358,7 @@ jobs:
   test_web:
     name: Release web tests ${{ matrix.shard }}
     needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && inputs.skip_checks != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -425,7 +430,7 @@ jobs:
   test_server:
     name: Release server tests ${{ matrix.shard }}
     needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && inputs.skip_checks != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -768,7 +773,7 @@ jobs:
         desktop_win_x64,
         desktop_win_arm64,
       ]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.desktop_mac_arm64.result == 'success' && needs.desktop_mac_x64.result == 'success' && needs.desktop_linux_x64.result == 'success' && needs.desktop_linux_arm64.result == 'success' && needs.desktop_win_x64.result == 'success' && needs.desktop_win_arm64.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && (needs.quality.result == 'success' || needs.quality.result == 'skipped') && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.test_web.result == 'success' || needs.test_web.result == 'skipped') && (needs.test_server.result == 'success' || needs.test_server.result == 'skipped') && needs.desktop_mac_arm64.result == 'success' && needs.desktop_mac_x64.result == 'success' && needs.desktop_linux_x64.result == 'success' && needs.desktop_linux_arm64.result == 'success' && needs.desktop_win_x64.result == 'success' && needs.desktop_win_arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
