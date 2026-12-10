@@ -7,8 +7,8 @@ Este repositório publica os instaladores e o feed de atualização do aplicativ
 Acesse a [versão mais recente](https://github.com/Der-Overload/Overload-Releases/releases/latest) e escolha o arquivo do seu sistema:
 
 - **macOS** (Apple Silicon e Intel): `.dmg`
-- **Windows** (x64 e ARM64): `.exe`
-- **Linux** (x64 e ARM64): `.AppImage` ou `.deb`
+- **Windows** (x64): `.exe`
+- **Linux** (x64): `.AppImage` ou `.deb`
 
 Todas as versões ficam em [Releases](https://github.com/Der-Overload/Overload-Releases/releases).
 
